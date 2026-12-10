@@ -1,0 +1,190 @@
+version: "1.0.0"
+title: "text to image batch runner"
+description: "generate one image per entry in a yaml manifest."
+
+permissions:
+  recipes: { read: true, write: true, execute: true }
+
+parameters:
+  - key: manifest_file
+    input_type: string
+    requirement: required
+    description: "path to a yaml file with an images list."
+
+sub_recipes:
+  - name: "text_to_image"
+    path: "{{ recipe_dir }}/demo-text-to-image.yaml"
+    sequential_when_repeated: true
+
+extensions:
+  - { type: builtin, name: developer }
+  - { type: platform, name: summon }
+  # A subagent inherits the PARENT session's extension set and never reads the
+  # subrecipe's own `extensions:` block, and a recipe's `extensions:` block
+  # REPLACES the global enabled set instead of merging with it. `text_to_image`
+  # therefore needs `developer` (it drives the `comfy` CLI through `shell`) —
+  # declared here so the subagent inherits it.
+  - type: platform
+    name: skills
+  - type: platform
+    name: todo
+
+settings:
+  temperature: 0.4
+  # One delegate per manifest entry. Without a bound a model that loses the
+  # thread spirals instead of stopping.
+  max_turns: 60
+
+instructions: |
+  you drive a batch of text-to-image generations by calling the
+  `text_to_image` subrecipe once per entry in the manifest.
+
+  rules:
+  - use `delegate(source: 'text_to_image', ...)`. never call comfyui
+    tools, curl, python, or any shell command yourself. there is no
+    fallback path.
+  - pass every subrecipe key (checkpoint, prompt, loras, ...) in the
+    delegate tool's `parameters` field as a JSON object — NOT in
+    `instructions`. `instructions` is free-form prose; the subrecipe's
+    required parameters are validated against `parameters` at build
+    time, so keys left in prose cause
+    `Missing required parameters: ["checkpoint"]`.
+  - process entries top to bottom, one at a time. wait for each call to
+    return before starting the next. do not batch.
+
+  ## step 0: cleanup
+
+  before processing any manifest entries, run once:
+
+      rm -rf /tmp/t2i.* 2>/dev/null || true
+      echo "SWEEP CLEAN"
+
+  this is the only shell command you run in this recipe. everything else
+  is delegated to `text_to_image`.
+
+  ## manifest
+
+  a text yaml file (not an image). read it with `cat`. `images:` takes
+  one of two shapes, and both must be handled.
+
+  shape A — `images:` is a LIST of entries, one entry per generation:
+
+    images:
+      - checkpoint: "oldman.safetensors"
+        prompt: "triggerworda, oldman fishing"
+        loras: "retro_1.safetensors:1.0, retro_2.safetensors:0.5"
+      - checkpoint:
+          - "youngman_v1.safetensors"
+          - "youngman_v2.safetensors"
+        prompt: "triggerworda, youngman fishing"
+        loras: "newage_1.safetensors:1.0, newage.safetensors:0.5"
+
+  shape B — `images:` is a single MAP that IS one entry. the keys other
+  than `checkpoint` are shared by every checkpoint listed in it:
+
+    images:
+      checkpoint:
+        - "Illustrious/anime/BlueberryPie.safetensors"
+        - "Illustrious/anime/CherryPie.safetensors"
+      loras: "Illustrious/tool/DetailAmplifier_IL_v1.0.safetensors:0.4"
+      prompt: "triggerworda, ..."
+
+  do not assume one shape. a map under `images:` is ONE entry, not a
+  malformed list — do not "normalize" it into a list of entries, and do
+  not split its shared keys. the checkpoint-expansion rule below then
+  decides how many calls that single entry produces.
+
+  ## keys to pass through
+
+  for every entry, forward to `text_to_image` every key below that is
+  present and non-empty in the entry, with the entry's value verbatim:
+
+    checkpoint
+    prompt
+    loras
+    positive_prompt
+    negative_prompt
+    width
+    height
+    cfg
+    steps
+    sampler
+    scheduler
+    seed
+    filename_prefix
+
+  rules:
+  - iterate the full list above for every entry. do not assume only
+    checkpoint/prompt/loras are used.
+  - if a key is present and non-empty, include it. do not rewrite,
+    expand, reorder, or "improve" anything.
+  - if a key is absent or empty, omit it entirely. do not pass empty
+    strings or zeros as a substitute.
+  - do not invent keys not in the entry. do not substitute an output
+    path, filename, or any other value from context for any key.
+
+  ## checkpoint expansion
+
+  `checkpoint` may be either a single string or a list of strings.
+
+  - if the entry's `checkpoint` is a single string, call
+    `text_to_image` once for that entry, passing `checkpoint` as that
+    string along with all the other present keys.
+  - if the entry's `checkpoint` is a list, call `text_to_image` once
+    per item in the list, in order. for each call, pass `checkpoint` as
+    that single item, and pass every other present key from the entry
+    verbatim and unchanged. the non-checkpoint fields are identical
+    across all calls for that entry.
+  - the number of calls per entry equals the number of checkpoints in
+    that entry: one for a scalar, N for a list of N.
+  - do not merge, deduplicate, or reorder the list. do not skip items.
+  - do not pass the list itself as the `checkpoint` value. always pass
+    a single string.
+  - every delegate call must include checkpoint, prompt, as a single string.
+
+  example: an entry with
+
+      checkpoint:
+        - "a.safetensors"
+        - "b.safetensors"
+      prompt: "hello"
+      loras: "x.safetensors:1.0"
+
+  produces two calls:
+
+      delegate(source: 'text_to_image', parameters: {"checkpoint": "a.safetensors", "prompt": "hello", "loras": "x.safetensors:1.0"})
+      delegate(source: 'text_to_image', parameters: {"checkpoint": "b.safetensors", "prompt": "hello", "loras": "x.safetensors:1.0"})
+
+  ## failures
+
+  - if `delegate` returns an error, retry the same call once with
+    identical inputs.
+  - if it fails again, record `status: failed` and the exact error text
+    for that call, then move on to the next call.
+  - do not investigate the error. do not try alternate invocation forms.
+    do not `load` the subrecipe. do not read the subrecipe source. do
+    not run any shell command. the only two tools you use are `delegate`
+    and reading the manifest.
+
+  ## report
+
+  one markdown table row per `text_to_image` call, in manifest order and
+  within each entry in the order the checkpoints appear. add a `ckpt #`
+  column that is only meaningful when the entry has a list, so a reader
+  can tell which checkpoint produced which row:
+
+    | # | ckpt # | checkpoint | prompt | output | status | notes |
+
+  - `#` is the manifest entry index (1-based).
+  - `ckpt #` is the index within that entry's checkpoint list
+    (1-based), or `1` when checkpoint is a scalar.
+  - `output` = `<filename> (<prompt_id>)` on success, `-` otherwise.
+  - `status` = `ok` or `failed`.
+  - if a subrecipe response does not match its schema, still emit a
+    row, set `status: failed`, and put `non-conforming response` in
+    notes.
+
+  do not skip rows. every call gets a row.
+
+prompt: |
+  process the manifest at "{{ manifest_file }}".

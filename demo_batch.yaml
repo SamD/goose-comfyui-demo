@@ -1,0 +1,14 @@
+images:
+    checkpoint:
+    - Illustrious/anime/toon3dmix_v1.safetensors
+    - Illustrious/realistic/PureCartoonXL.safetensors
+    - Illustrious/disney/Bubbli_3D_Cartoon_IL.safetensors
+    - Illustrious/anime/Prefect_Semireal_Mix_v2.fp16.safetensors
+    - Illustrious/anime/VeloriaMix_V2.safetensors
+    - Illustrious/realistic/makeArtNotGoon_v9.safetensors
+    - Illustrious/realistic/illustrious_realism_experiment_v6_baked.safetensors
+    - Illustrious/realistic/Soft Cinematic 2.0.safetensors
+    - Illustrious/style/ULTRA V6.safetensors
+    - Illustrious/no tags/something_simple_v30_illv2.safetensors
+    loras: Illustrious/concept/Eyes_for_Illustrious_Lora_Perfect_anime_eyes.safetensors:1.0, Illustrious/character/ARobotGirls_Concept-12.safetensors:0.5, Illustrious/concept/Barista.safetensors:0.5
+    prompt: 1girl, highres, hi res, masterpiece, best quality, very aesthetic, absurdres, cowboy shot, perfect eyes, red eyes, black rimmed glasses, RobotXL, (robot joints:1.2), colored skin, robot girl, robot ears, long hair, ponytail, black hair, cowboy shot, b4r1st4, cafe, indoors, serving coffee, handing cup, apron, collared shirt, disposable cup, counter, menu board, chalkboard, warrm friendly smile, wide smile

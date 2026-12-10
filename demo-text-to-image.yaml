@@ -1,0 +1,189 @@
+version: 1.0.0
+title: "text to image (comfyui)"
+description: "generate a single image on the remote comfyui server using the comfy CLI."
+
+parameters:
+  - key: checkpoint
+    input_type: string
+    requirement: required
+    description: "checkpoint model name."
+  - key: prompt
+    input_type: string
+    requirement: optional
+    default: ""
+    description: "free-form text appended to positive_prompt."
+  - key: positive_prompt
+    input_type: string
+    requirement: optional
+    default: "masterpiece, best quality, very aesthetic, absurdres, hires, 8k, slim figure, professional demeanor"
+    description: "positive prompt."
+  - key: negative_prompt
+    input_type: string
+    requirement: optional
+    default: "worst quality, low quality, lowres, bad anatomy, bad hands, jpeg artifacts, signature, watermark, text, sexually suggestive, nsfw, sexy, wide hips"
+    description: "negative prompt."
+  - key: loras
+    input_type: string
+    requirement: optional
+    default: ""
+    description: "comma-separated lora list (path:strength). spliced into the graph by build_wf_manifest.py."
+  - key: width
+    input_type: number
+    requirement: optional
+    default: 1280
+    description: "image width."
+  - key: height
+    input_type: number
+    requirement: optional
+    default: 1280
+    description: "image height."
+  - key: cfg
+    input_type: number
+    requirement: optional
+    default: 2.0
+    description: "classifier-free guidance scale."
+  - key: sampler
+    input_type: string
+    requirement: optional
+    default: dpmpp_sde_gpu
+    description: "sampler name."
+  - key: scheduler
+    input_type: string
+    requirement: optional
+    default: karras
+    description: "scheduler name."
+  - key: steps
+    input_type: number
+    requirement: optional
+    default: 20
+    description: "sampling steps."
+  - key: seed
+    input_type: number
+    requirement: optional
+    default: 0
+    description: "seed. 0 or negative means random."
+  - key: filename_prefix
+    input_type: string
+    requirement: optional
+    default: "goose"
+    description: "output filename prefix."
+  - key: workflow_template
+    input_type: string
+    requirement: optional
+    default: "workflow-template.json"
+    description: "path to the workflow json template."
+  - key: comfyui_url
+    input_type: string
+    requirement: optional
+    default: "http://192.168.30.60:8188"
+    description: "comfyui server base url."
+
+extensions:
+  - type: platform
+    name: summon
+  - type: builtin
+    name: developer
+  - type: platform
+    name: skills
+  - type: platform
+    name: todo
+
+settings:
+  goose_provider: lxc-queenbee-egpu
+  goose_model: default
+  temperature: 0.2
+  # Safety bound: this recipe needs 3 turns (build, run+download, final_output).
+  # Without it a model that misses the last call spirals instead of stopping.
+  max_turns: 8
+
+instructions: |
+  you are a comfyui operator. generate ONE image by running the `comfy` CLI
+  against the remote comfyui server at {{ comfyui_url }}. the CLI is already
+  installed and already points at that server.
+
+  there is NO MCP server here. never call a `comfyui__*` or `comfy-mcp__*`
+  tool, never drive an MCP server by hand, never use curl, and never hand-fill
+  or hand-edit the workflow json.
+
+  ## what is on disk
+
+  - "{{ recipe_dir }}/{{ workflow_template }}" — the workflow template. its
+    values are placeholders, so the file is NOT valid json on its own.
+  - "{{ recipe_dir }}/build_wf_manifest.py" — fills that template from the
+    values below and validates the result. always use it.
+
+  ## steps — exactly two shell calls
+
+  1. build the workflow. one shell call with `timeout_secs: 120`. every value
+     is single-quoted exactly as shown — single quotes stop the shell
+     expanding anything, and no value here contains a quote:
+
+       python3 '{{ recipe_dir }}/build_wf_manifest.py' \
+         --template '{{ recipe_dir }}/{{ workflow_template }}' \
+         --out /tmp/t2i_wf.json \
+         --checkpoint '{{ checkpoint }}' \
+         --prompt '{{ prompt }}' \
+         --positive-prompt '{{ positive_prompt }}' \
+         --negative-prompt '{{ negative_prompt }}' \
+         --width {{ width }} --height {{ height }} \
+         --cfg {{ cfg }} --steps {{ steps }} \
+         --sampler '{{ sampler }}' --scheduler '{{ scheduler }}' \
+         --seed {{ seed }} --filename-prefix '{{ filename_prefix }}' \
+         --loras '{{ loras }}'
+
+     copy every value verbatim. do not reformat, translate, escape, or
+     re-quote it. if the command exits non-zero, set `status` to `failed`,
+     put its stderr in `error`, and stop.
+
+  2. submit, wait, and download. one shell call with `timeout_secs: 900`:
+
+       RES=$(comfy --json run --workflow /tmp/t2i_wf.json --wait) && \
+       echo "$RES" && \
+       echo "$RES" | comfy --json download --out-dir '{{ recipe_dir }}/outputs'
+
+     `comfy run --wait` blocks until the image is finished and prints one json
+     envelope. read it:
+       - `ok: false` means the submit or the run failed. take `error.message`,
+         set `status` to `failed`, put it in `error`, and stop.
+       - `data.prompt_id` is the job id.
+       - `data.status` is "completed" on success.
+       - `data.outputs[0]` is the output url; the value of its `filename=`
+         query parameter is the comfyui filename (e.g. `goose_{timestamp}_.png`).
+     the piped `comfy download` writes the file under "{{ recipe_dir }}/outputs"
+     and prints a second envelope whose `data.files[0].path` is the local path.
+
+  3. call the `recipe__final_output` tool with that json object. the TOOL, not
+     a text reply — a text reply does not finish the task and will just be
+     rejected. this is the last action; nothing comes after it.
+
+  ## hard rules
+
+  - exactly two shell calls: the build in step 1, the run+download in step 2.
+    no extra commands, no `ls`, no `cat`, no exploration, no retry loops.
+  - do not use python except through build_wf_manifest.py, and never curl.
+  - if `comfy` is not on PATH, set `status` to `failed`, put that in `error`,
+    and stop.
+  - loras are spliced into the graph by build_wf_manifest.py, so pass them
+    through. if the script warns on stderr that a lora is not on the server it
+    was skipped; mention that in `error` but still produce the image.
+  - never call `analyze`, `read_image`, `ls`, `cat`, or any tool other than
+    `shell`. `analyze` is a code-analysis tool: it cannot read a .json workflow
+    or a .png image and will only return an error. calling it is a bug.
+  - the moment the second shell call prints the download envelope, call
+    `recipe__final_output` and stop. do not verify, do not re-check, do not call
+    another tool. a completed download envelope IS the proof the image exists.
+  - one image. do not loop, do not generate a second one.
+
+response:
+  json_schema:
+    type: object
+    properties:
+      checkpoint:      { type: string }
+      prompt_id:       { type: string }
+      output_filename: { type: string }
+      status:          { type: string }
+      error:           { type: string }
+    required: [checkpoint, prompt_id, output_filename, status]
+
+prompt: |
+  generate one image: checkpoint "{{ checkpoint }}", prompt "{{ prompt }}".
